@@ -1,9 +1,10 @@
 /**
  * Displays the result returned by /api/analyze:
- * basic repository info plus README.md, CONTRIBUTING.md and LICENSE checks.
+ * basic repository info, README.md / CONTRIBUTING.md / LICENSE checks,
+ * and open issues labelled "good first issue".
  */
 export default function Dashboard({ result }) {
-  const { repository, files } = result;
+  const { repository, files, issues = [] } = result;
 
   return (
     <section
@@ -77,6 +78,86 @@ export default function Dashboard({ result }) {
             </li>
           ))}
         </ul>
+      </div>
+
+      <div>
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold tracking-wide text-slate-700 uppercase">
+            Good first issues
+          </h2>
+          <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600">
+            {issues.length} open
+          </span>
+        </div>
+
+        {issues.length === 0 ? (
+          <p className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm leading-6 text-slate-600">
+            No open issues labelled &ldquo;good first issue&rdquo; right now.
+            This is normal for some repositories — explore their issue tracker
+            or check back later.
+          </p>
+        ) : (
+          <ul className="space-y-3">
+            {issues.map((issue) => (
+              <li
+                key={issue.number}
+                className="rounded-lg border border-slate-200 bg-white p-4 transition hover:border-emerald-300"
+              >
+                <a
+                  href={issue.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="group flex flex-wrap items-baseline gap-x-2 gap-y-1"
+                >
+                  <span className="font-mono text-sm text-slate-500">
+                    #{issue.number}
+                  </span>
+                  <span className="font-semibold text-slate-900 group-hover:text-emerald-700 group-hover:underline">
+                    {issue.title}
+                  </span>
+                </a>
+
+                <p className="mt-2 text-sm leading-6 text-slate-600">
+                  {issue.preview}
+                </p>
+
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                  <ul
+                    aria-label={`Labels for issue #${issue.number}`}
+                    className="flex flex-wrap gap-1.5"
+                  >
+                    {issue.labels.map((label) => (
+                      <li
+                        key={label.name}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs font-medium text-slate-700"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="h-2 w-2 rounded-full"
+                          style={{
+                            backgroundColor: label.color
+                              ? `#${label.color}`
+                              : "#94a3b8",
+                          }}
+                        />
+                        {label.name}
+                      </li>
+                    ))}
+                  </ul>
+
+                  <a
+                    href={issue.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-sm font-medium whitespace-nowrap text-emerald-700 hover:text-emerald-900 hover:underline"
+                  >
+                    View issue ↗
+                  </a>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     </section>
   );

@@ -18,9 +18,10 @@ function errorResponse(status, message) {
  * Calls the GitHub API and returns the Response when successful.
  * Otherwise throws an Error with a `code` so the route can send
  * the right message back to the browser:
- *   - "NOT_FOUND"  -> 404
- *   - "RATE_LIMIT" -> 403 or 429
- *   - "UPSTREAM"   -> any other failure (network, 5xx, etc.)
+ *   - "NOT_FOUND"   -> 404
+ *   - "UNAVAILABLE" -> 410 (for example, issues disabled on a repository)
+ *   - "RATE_LIMIT"  -> 403 or 429
+ *   - "UPSTREAM"    -> any other failure (network, 5xx, etc.)
  */
 async function githubFetch(url) {
   let response;
@@ -39,6 +40,8 @@ async function githubFetch(url) {
 
   if (response.status === 404) {
     error.code = "NOT_FOUND";
+  } else if (response.status === 410) {
+    error.code = "UNAVAILABLE";
   } else if (response.status === 403 || response.status === 429) {
     error.code = "RATE_LIMIT";
   } else {
@@ -113,6 +116,89 @@ async function checkLicense(owner, repo) {
   }
 }
 
+/**
+ * Turns a Markdown issue body into a short, readable plain-text preview.
+ * Removes template comments and common Markdown symbols, then truncates.
+ */
+function createPreview(body) {
+  if (typeof body !== "string" || body.trim() === "") {
+    return "No description provided.";
+  }
+
+  const text = body
+    .replace(/<!--[\s\S]*?-->/g, " ") // HTML comments from issue templates
+    .replace(/```[\s\S]*?```/g, " ") // fenced code blocks
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1") // images -> alt text
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1") // links -> link text
+    .replace(/\[[ xX]\]\s*/g, "") // task-list checkboxes
+    .replace(/`([^`]*)`/g, "$1") // inline code
+    .replace(/<[^>]+>/g, " ") // remaining HTML tags
+    .replace(/^\s*[-*_]{3,}\s*$/gm, " ") // horizontal rules
+    .replace(/^#{1,6}\s+/gm, "") // heading hashes
+    .replace(/^>\s?/gm, "") // blockquote markers
+    .replace(/^\s*[-*+]\s+/gm, "") // list bullets
+    .replace(/[*~]/g, "") // emphasis and strikethrough markers
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (text === "") return "No description provided.";
+
+  return text.length > 140 ? `${text.slice(0, 140).trimEnd()}…` : text;
+}
+
+/**
+ * Fetches open issues labelled "good first issue" from a repository.
+ * Pull requests are removed because GitHub includes them in this endpoint.
+ * Repositories with issues disabled (404/410) simply return an empty list.
+ * Rate limits and other failures are thrown so the route can report them.
+ */
+async function getGoodFirstIssues(owner, repo) {
+  const params = new URLSearchParams({
+    state: "open",
+    labels: "good first issue",
+    per_page: "30",
+    sort: "created",
+    direction: "desc",
+  });
+
+  let response;
+
+  try {
+    response = await githubFetch(
+      `${GITHUB_API}/repos/${owner}/${repo}/issues?${params.toString()}`
+    );
+  } catch (error) {
+    // The repository was already confirmed to exist before this helper runs,
+    // so a 404/410 here means issues are unavailable, not a missing repo.
+    if (error.code === "NOT_FOUND" || error.code === "UNAVAILABLE") {
+      return [];
+    }
+    throw error;
+  }
+
+  const data = await response.json();
+
+  if (!Array.isArray(data)) {
+    const error = new Error("Unexpected issues response from GitHub.");
+    error.code = "UPSTREAM";
+    throw error;
+  }
+
+  return data
+    .filter((issue) => !issue.pull_request)
+    .map((issue) => ({
+      number: issue.number,
+      title: issue.title,
+      url: issue.html_url,
+      preview: createPreview(issue.body),
+      labels: (issue.labels ?? []).map((label) =>
+        typeof label === "string"
+          ? { name: label, color: null }
+          : { name: label.name, color: label.color ?? null }
+      ),
+    }));
+}
+
 export async function GET(request) {
   // Example: /api/analyze?url=https://github.com/owner/repo
   const { searchParams } = new URL(request.url);
@@ -132,10 +218,11 @@ export async function GET(request) {
     );
     const repoData = await repoResponse.json();
 
-    // 2. Fetch the root file list and license info in parallel.
-    const [entries, license] = await Promise.all([
+    // 2. Fetch the root file list, license info, and issues in parallel.
+    const [entries, license, issues] = await Promise.all([
       getRootEntries(owner, repo),
       checkLicense(owner, repo),
+      getGoodFirstIssues(owner, repo),
     ]);
 
     const readme = findFile(entries, "README.md");
@@ -153,6 +240,7 @@ export async function GET(request) {
         { name: "CONTRIBUTING.md", ...contributing },
         { name: "LICENSE", ...license },
       ],
+      issues,
     });
   } catch (error) {
     if (error.code === "NOT_FOUND") {
