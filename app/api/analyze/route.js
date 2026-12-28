@@ -2,6 +2,10 @@ import { parseRepoUrl } from "@/lib/github";
 
 const GITHUB_API = "https://api.github.com";
 
+// Stop waiting for GitHub after 10 seconds so a slow response cannot leave
+// the request (and the browser loading state) hanging indefinitely.
+const GITHUB_TIMEOUT_MS = 10_000;
+
 // Headers recommended by the GitHub REST API documentation.
 // No token is used, so requests count against GitHub's public rate limit.
 const GITHUB_HEADERS = {
@@ -21,17 +25,28 @@ function errorResponse(status, message) {
  *   - "NOT_FOUND"   -> 404
  *   - "UNAVAILABLE" -> 410 (for example, issues disabled on a repository)
  *   - "RATE_LIMIT"  -> 403 or 429
+ *   - "TIMEOUT"     -> GitHub did not answer within GITHUB_TIMEOUT_MS
  *   - "UPSTREAM"    -> any other failure (network, 5xx, etc.)
  */
 async function githubFetch(url) {
   let response;
 
   try {
-    response = await fetch(url, { headers: GITHUB_HEADERS, cache: "no-store" });
-  } catch {
-    const error = new Error("Could not reach GitHub.");
-    error.code = "UPSTREAM";
-    throw error;
+    response = await fetch(url, {
+      headers: GITHUB_HEADERS,
+      cache: "no-store",
+      signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
+    });
+  } catch (error) {
+    if (error.name === "TimeoutError" || error.name === "AbortError") {
+      const timeoutError = new Error("GitHub took too long to respond.");
+      timeoutError.code = "TIMEOUT";
+      throw timeoutError;
+    }
+
+    const upstreamError = new Error("Could not reach GitHub.");
+    upstreamError.code = "UPSTREAM";
+    throw upstreamError;
   }
 
   if (response.ok) return response;
@@ -96,10 +111,22 @@ function findFile(entries, fileName) {
   };
 }
 
+// Common license filenames used as a fallback when GitHub's license endpoint
+// does not recognize a repository's license file.
+const LICENSE_FILE_NAMES = [
+  "LICENSE",
+  "LICENSE.md",
+  "LICENSE.txt",
+  "COPYING",
+  "COPYING.md",
+];
+
 /**
  * Checks for a license file using GitHub's dedicated license endpoint.
  * This finds LICENSE, LICENSE.md, COPYING, and other standard names.
- * A 404 means no license was found; rate limits and other errors are thrown.
+ * A 404 means GitHub did not detect a license; the caller can then fall back
+ * to checking the repository root for common license filenames.
+ * Rate limits and other errors are thrown.
  */
 async function checkLicense(owner, repo) {
   try {
@@ -114,6 +141,19 @@ async function checkLicense(owner, repo) {
     }
     throw error;
   }
+}
+
+/**
+ * Looks for a common license file in the root entries, ignoring case.
+ * Used only when the /license endpoint returns 404.
+ */
+function findLicenseFile(entries) {
+  for (const fileName of LICENSE_FILE_NAMES) {
+    const match = findFile(entries, fileName);
+    if (match.found) return match;
+  }
+
+  return { found: false, url: null };
 }
 
 /**
@@ -219,7 +259,7 @@ export async function GET(request) {
     const repoData = await repoResponse.json();
 
     // 2. Fetch the root file list, license info, and issues in parallel.
-    const [entries, license, issues] = await Promise.all([
+    const [entries, detectedLicense, issues] = await Promise.all([
       getRootEntries(owner, repo),
       checkLicense(owner, repo),
       getGoodFirstIssues(owner, repo),
@@ -227,6 +267,12 @@ export async function GET(request) {
 
     const readme = findFile(entries, "README.md");
     const contributing = findFile(entries, "CONTRIBUTING.md");
+
+    // 3. If GitHub's license endpoint found nothing, look for a common
+    // license filename in the root listing before reporting "Not found".
+    const license = detectedLicense.found
+      ? detectedLicense
+      : findLicenseFile(entries);
 
     return Response.json({
       repository: {
@@ -254,6 +300,17 @@ export async function GET(request) {
       return errorResponse(
         429,
         "GitHub's rate limit was reached. Please wait a few minutes and try again."
+      );
+    }
+
+    if (
+      error.code === "TIMEOUT" ||
+      error.name === "TimeoutError" ||
+      error.name === "AbortError"
+    ) {
+      return errorResponse(
+        504,
+        "GitHub took too long to respond. Please try again."
       );
     }
 
