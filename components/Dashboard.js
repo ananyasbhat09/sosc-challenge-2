@@ -1,10 +1,16 @@
+import Checklist from "@/components/Checklist";
+
 /**
  * Displays the result returned by /api/analyze:
  * basic repository info, README.md / CONTRIBUTING.md / LICENSE checks,
- * and open issues labelled "good first issue".
+ * open issues labelled "good first issue", and a contribution checklist.
  */
 export default function Dashboard({ result }) {
   const { repository, files, issues = [] } = result;
+  const contributingFile = files.find(
+    (file) => file.name === "CONTRIBUTING.md"
+  );
+  const hasContributing = Boolean(contributingFile?.found);
 
   return (
     <section
@@ -159,6 +165,8 @@ export default function Dashboard({ result }) {
           </ul>
         )}
       </div>
+
+      <Checklist hasContributing={hasContributing} />
     </section>
   );
 }
