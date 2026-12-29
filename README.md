@@ -43,7 +43,7 @@ OpenStart brings these first steps together in one place so that beginners can f
 - Checks whether the following files exist in the repository root:
   - `README.md`
   - `CONTRIBUTING.md`
-  - A license file (detected through GitHub's license endpoint)
+  - A license file (detected through GitHub's license endpoint, with a fallback to common license filenames in the repository root)
 - Shows a clear **Found** or **Not found** status for each file.
 - Provides a direct link to view each file on GitHub when it is available.
 - Handles missing files gracefully without treating them as errors.
@@ -160,12 +160,13 @@ The route makes these requests:
 3. **License information**
    - `GET /repos/{owner}/{repo}/license`
    - Detects standard license files such as `LICENSE`, `LICENSE.md`, or `COPYING`.
+   - If this endpoint returns `404`, the route falls back to the root file listing and checks case-insensitively for `LICENSE`, `LICENSE.md`, `LICENSE.txt`, `COPYING`, or `COPYING.md`. If a matching file exists, the license is reported as found with a link to the file; otherwise it is reported as not found.
 
 4. **Good first issues**
    - `GET /repos/{owner}/{repo}/issues?state=open&labels=good first issue&per_page=30&sort=created&direction=desc`
    - Pull requests are filtered out before the results are returned.
 
-The repository information request runs first. Once it succeeds, the root file listing, license check, and issues request run in parallel.
+The repository information request runs first. Once it succeeds, the root file listing, license check, and issues request run in parallel. Each GitHub request has a 10-second timeout so a slow response cannot leave the analysis loading indefinitely.
 
 ### Example API request
 
@@ -182,6 +183,7 @@ The API route returns clear JSON errors with appropriate HTTP status codes:
 | Invalid repository URL | `400` | Error message returned |
 | Repository not found or private | `404` | Friendly error message |
 | GitHub rate limit reached | `429` | Tells the user to wait and try again |
+| GitHub request timed out (10 seconds) | `504` | Tells the user GitHub took too long to respond and to try again |
 | Other GitHub or network failure | `502` | Generic "could not reach GitHub" message |
 
 Missing `README.md`, `CONTRIBUTING.md`, or license files are not treated as errors; they are reported as `found: false`. If issues are unavailable for a repository, the issues list is simply empty.
@@ -223,7 +225,7 @@ sosc-challenge-2/
 
 - **Unauthenticated GitHub API rate limit:** OpenStart uses the public GitHub API without a token. GitHub allows 60 unauthenticated requests per hour per IP address. Each analysis makes 4 requests, so users can perform roughly 15 analyses per hour before hitting the rate limit. A clear error message is shown when this happens.
 - **Maximum 30 good first issues displayed:** The issues endpoint requests the 30 most recently created open issues labelled `good first issue`. Older matching issues are not shown, and only the standard `good first issue` label is checked.
-- **Root-level README and CONTRIBUTING file detection:** `README.md` and `CONTRIBUTING.md` are checked only in the repository root, ignoring case. Files such as `README`, `README.rst`, `.github/CONTRIBUTING.md`, or `docs/CONTRIBUTING.md` are not detected. License detection depends on GitHub's license endpoint.
+- **Root-level README and CONTRIBUTING file detection:** `README.md` and `CONTRIBUTING.md` are checked only in the repository root, ignoring case. Files such as `README`, `README.rst`, `.github/CONTRIBUTING.md`, or `docs/CONTRIBUTING.md` are not detected. License detection uses GitHub's license endpoint and falls back to common license filenames in the root (`LICENSE`, `LICENSE.md`, `LICENSE.txt`, `COPYING`, `COPYING.md`).
 - **Checklist progress is not persisted:** Checklist progress is stored only in React state. It resets when the user analyzes another repository or refreshes the page.
 
 ## Future Improvements
@@ -234,7 +236,6 @@ The following are **ideas only** and are **not implemented** in the current vers
 - Support pagination or filtering for good first issues.
 - Detect contribution guidelines in locations such as `.github/` or `docs/`.
 - Support additional README formats (`README`, `README.rst`, etc.).
-- Add a filename fallback for license files that GitHub does not automatically recognize.
 - Persist checklist progress in the browser using `localStorage`.
 - Add automated tests for URL validation and preview generation.
 - Improve accessibility with live-region announcements and higher-contrast completed checklist text.
